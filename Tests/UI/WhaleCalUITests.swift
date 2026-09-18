@@ -167,23 +167,74 @@ final class WhaleCalUITests: XCTestCase {
         snapshot("completed-history-free-time", app)
     }
 
-    func testDenseTimelineScrollDoesNotOpenDrawer() throws {
+    func testConcurrentLanesScrollLocally() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["--ui-test-concurrency", "--ui-test-dense"]
         app.launch()
         XCTAssertTrue(app.otherElements["Day timeline"].waitForExistence(timeout: 10))
-        let target = app.buttons["Timeline event fixture-1"]
-        for _ in 0..<4 {
-            if target.isHittable { break }
-            app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5))
-                .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.5)))
+        let lanes = app.scrollViews["Concurrent event lanes"].firstMatch
+        XCTAssertTrue(lanes.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["Overlapping"].exists)
+        for id in ["fixture-0", "fixture-1", "fixture-2", "dense-0", "dense-1", "dense-2"] {
+            let card = app.buttons["Timeline event \(id)"]
+            XCTAssertTrue(card.exists, "All overlapping events remain available")
+            XCTAssertGreaterThanOrEqual(card.frame.width, 120)
+            XCTAssertGreaterThanOrEqual(card.frame.height, 44)
         }
-        XCTAssertTrue(target.isHittable, "All parallel lanes remain reachable")
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.5))
-            .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)))
-        XCTAssertFalse(app.otherElements["Calendar drawer"].exists, "Rightward timeline scroll must not open the drawer")
-        snapshot("dense-parallel-timeline", app)
+        XCTAssertEqual(app.buttons["Timeline event fixture-0"].frame.minY,
+                       app.buttons["Timeline event dense-0"].frame.minY, accuracy: 1,
+                       "Events starting together appear side by side")
+        let historyFrame = app.buttons["Timeline event fixture-3"].frame
+        snapshot("concurrent-lanes-initial", app)
+        let target = app.buttons["Timeline event fixture-1"]
+        for _ in 0..<5 {
+            if target.isHittable && target.frame.maxX <= lanes.frame.maxX { break }
+            lanes.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.35))
+                .press(forDuration: 0.05, thenDragTo: lanes.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.35)))
+        }
+        XCTAssertTrue(target.isHittable, "Last lane is reachable by horizontal scrolling")
+        XCTAssertLessThanOrEqual(target.frame.maxX, lanes.frame.maxX + 1)
+        XCTAssertEqual(app.buttons["Timeline event fixture-3"].frame, historyFrame, "Sideways movement is confined to this overlap group")
+        snapshot("concurrent-lanes-scrolled", app)
+        target.tap()
+        XCTAssertTrue(app.otherElements["Details header"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["At the same time"].exists)
+        snapshot("lane-event-details", app)
+        app.otherElements["Details header"].buttons["Done"].tap()
+        lanes.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.35))
+            .press(forDuration: 0.05, thenDragTo: lanes.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.35)))
+        XCTAssertFalse(app.otherElements["Calendar drawer"].exists, "Scrolling lanes right doesn't open the drawer")
+        XCTAssertTrue(app.buttons["Timeline event fixture-3"].exists, "Later history remains outside the scrolling group")
+    }
+
+    func testCompactMonthTimeline() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--ui-test-concurrency", "--ui-test-deadlines"]
+        app.launch()
+        XCTAssertTrue(app.buttons["Timeline event fixture-0"].waitForExistence(timeout: 10))
+        snapshot("compact-month-timeline", app)
+        app.buttons["View Week"].tap()
+        snapshot("compact-week-timeline", app)
+    }
+
+    func testTimelineLargeTextFits() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--ui-test-concurrency",
+                               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXL"]
+        app.launch()
+        XCTAssertTrue(app.otherElements["Day timeline"].waitForExistence(timeout: 10))
+        let card = app.buttons["Timeline event fixture-0"]
+        XCTAssertTrue(card.exists)
+        XCTAssertGreaterThan(card.frame.width, app.frame.width * 0.6)
+        XCTAssertGreaterThan(card.frame.height, 100)
+        XCTAssertLessThanOrEqual(card.frame.maxX, app.frame.maxX)
+        let free = app.descendants(matching: .any).matching(identifier: "Free time block").firstMatch
+        let lanes = app.scrollViews["Concurrent event lanes"].firstMatch
+        XCTAssertLessThanOrEqual(free.frame.maxY, lanes.frame.minY, "Large free-time labels must not collide with the next section")
+        snapshot("large-text-timeline", app)
     }
 
     func testCalendarDrawerGestures() throws {

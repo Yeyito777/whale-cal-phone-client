@@ -108,6 +108,30 @@ enum ModelTests {
         check(sequential.maxLanes == 1, "adjacent events occupy full width")
         let dense = DayTimelineLayout(items: [a, item(), item(), item()], day: day)
         check(dense.maxLanes == 4 && Set(dense.cards.map(\.lane)).count == 4, "dense overlaps retain every lane")
+        check(dense.overflowGroups.count == 1 && dense.overflowGroups[0].cards.count == 4, "crowded overlaps stay in a local lane group")
+        check(dense.alignedCards.isEmpty, "scrolling lanes aren't duplicated outside their group")
+        check(dense.overflowGroups[0].interval == FreeGap(start: 540, end: 600), "lane group retains exact extent")
+        check(dense.overflowGroups[0].height < 100, "simultaneous events share height instead of stacking vertically")
+        check(parallel.overflowGroups.isEmpty && parallel.alignedCards.count == 3, "two-lane chains keep shared time alignment")
+        let mixed = DayTimelineLayout(items: dense.cards.compactMap(\.item) + [item("14:00", "15:00")], day: day)
+        check(mixed.alignedCards.count == 1 && mixed.alignedCards[0].lanes == 1, "dense morning never widens a later solo event")
+        check(mixed.spans.allSatisfy { !($0.start > 540 && $0.start < 600) }, "no detached fixed ruler inside scrolling groups")
+        let accessible = DayTimelineLayout(items: [a, b, c], day: day, minimumHeight: 140, laneLimit: 1)
+        check(accessible.overflowGroups.count == 1, "large text gets independently scrolling wide lanes")
+        for group in accessible.overflowGroups {
+            for card in group.cards {
+                check(group.y(card.interval.end) - group.y(card.interval.start) >= 144, "every large-text lane has room for its text")
+            }
+        }
+        let short = DayTimelineLayout(items: [item("09:00", "09:05"), item("09:01", "09:06"), item("09:02", "09:07")], day: day)
+        for group in short.overflowGroups {
+            for card in group.cards {
+                check(group.y(card.interval.end) - group.y(card.interval.start) >= 68, "short staggered overlaps retain readable tap targets")
+                check(abs(short.y(card.interval.start) - short.y(group.interval.start) - group.y(card.interval.start)) < 0.001, "current-time geometry matches scrolling event lanes")
+            }
+        }
+        check(historyLayout.overflowGroups.isEmpty && historyLayout.gaps.isEmpty, "completion keeps maximal free time beside history")
+        check(sequential.height < 300, "ordinary short day remains compact")
         let emptyLayout = DayTimelineLayout(items: [], day: day)
         check(emptyLayout.cards.isEmpty && emptyLayout.gaps == [FreeGap(start: 0, end: 1440)], "empty timeline is unboxed full-day availability")
         let groupList = [CalendarGroup(id: "g", name: "Work"), CalendarGroup(id: "empty", name: "Empty")]

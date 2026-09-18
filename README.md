@@ -10,7 +10,7 @@ A native SwiftUI iPhone client for [Whale Cal](https://github.com/Yeyito777/whal
 - Dedicated Pending / Completed / All deadline filters, overdue/today/tomorrow sections, readable due dates and notes. All one-off deadlines remain available; recurring deadlines include their past occurrences and the next 12 months.
 - Explicit, scoped bulk completion/reopening of selected deadlines, with confirmation, per-occurrence recurrence handling and partial-failure reporting.
 - Full chronological day schedules, with earlier entries always visible—no collapsed sections or oversized overview card.
-- Parallel, calendar-colored event cards on a scrollable day timeline, with exact shared time boundaries, compressed empty stretches and a subtle current-time line. Dense overlaps scroll horizontally instead of squeezing away titles.
+- Compact, calendar-colored event cards with shared time boundaries. Up to two lanes fit in place; crowded groups scroll sideways independently, showing a peek of the next lane. Start/end times travel with each card, without a detached fixed ruler or an “Overlapping” list. Large accessibility text gets wider lanes. The rest of the day stays screen-width, with compact free time and a correctly aligned current-time line.
 - Completed occurrences stay as muted history but release their reservation. Maximal free spans are green, unboxed text—even alongside completed cards. Reopening reserves the time again.
 - Event details link to directly overlapping unfinished reservations and show their exact shared time. All-day items, deadlines and unknown durations do not block availability.
 - Events and deadlines, multiline notes, locations, optional durations and recurring series.

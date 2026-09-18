@@ -225,8 +225,8 @@ final class CalendarDrawerController: UIViewController, UIGestureRecognizerDeleg
         let velocity = pan.velocity(in: view)
         guard CalendarDrawerInteraction.isHorizontal(x: velocity.x, y: velocity.y) else { return false }
         let visible = visibleProgress()
-        // Dense timeline lanes scroll horizontally. Keep the left edge available
-        // for opening the drawer, without hijacking drags within those lanes.
+        // Leave any embedded horizontal control its own gesture, while keeping
+        // the left edge available for opening the drawer.
         if visible < 0.001, pan.location(in: view).x > 24 {
             var touched = view.hitTest(pan.location(in: view), with: nil)
             while let candidate = touched, candidate !== view {

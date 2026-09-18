@@ -122,7 +122,7 @@ struct CalendarHomeView: View {
         return Button {
             if selected { showDay = true } else { model.selectedDate = day }
         } label: {
-            VStack(spacing: 7) {
+            VStack(spacing: 4) {
                 Text("\(Dates.calendar.component(.day, from: day))")
                     .font(.system(size: 15, weight: selected || today ? .semibold : .regular))
                     .foregroundStyle(today ? theme.text : inMonth ? theme.text : theme.muted.opacity(0.45))
@@ -137,7 +137,7 @@ struct CalendarHomeView: View {
                     }
                     if items.count > 3 { Text("+").font(.system(size: 8)) }
                 }.frame(height: 5)
-            }.frame(maxWidth: .infinity).padding(.vertical, 7)
+            }.frame(maxWidth: .infinity).padding(.vertical, 4).frame(minHeight: 44)
                 .background(selected ? theme.selection : .clear, in: RoundedRectangle(cornerRadius: 4))
                 .overlay(alignment: .bottom) { if today { Rectangle().fill(theme.accent).frame(width: 14, height: 2) } }
                 .contentShape(Rectangle())
