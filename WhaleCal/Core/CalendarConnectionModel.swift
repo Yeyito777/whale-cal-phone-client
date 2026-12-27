@@ -288,7 +288,26 @@ final class CalendarConnectionModel {
         if (command["type"] as? String)?.hasSuffix("_occurrence") == true, occurrenceEdits != true {
             throw ConnectionFailure.message("This calendar does not support changing a single date.")
         }
-        _ = try await request(command)
+        var payload = command
+        if command["singleOnly"] as? Bool == true {
+            guard let occurrenceEdits else { throw ConnectionFailure.message("Wait for the calendar to finish syncing.") }
+            // New daemons enforce this atomically. On legacy connections check
+            // the latest snapshot before sending the original command shape.
+            if !occurrenceEdits {
+                let sessionID = generation
+                let response = try await snapshot()
+                guard connected, generation == sessionID,
+                      let database = response.database, database.revision >= revision,
+                      let id = command["id"] as? String,
+                      let live = database.events.first(where: { $0.id == id }),
+                      live.recurrence == nil else {
+                    scheduleRefresh()
+                    throw ConnectionFailure.message("This item changed. Reopen it before editing or deleting it.")
+                }
+                payload.removeValue(forKey: "singleOnly")
+            }
+        }
+        _ = try await request(payload)
         scheduleRefresh()
     }
 

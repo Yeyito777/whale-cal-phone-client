@@ -14,13 +14,13 @@ with tempfile.TemporaryDirectory(prefix="wcal-", dir="/tmp") as temp:
             time.sleep(.05)
         sock = socket.socket(socket.AF_UNIX); sock.settimeout(5); sock.connect(str(path))
         stream = sock.makefile("rwb", buffering=0)
-        def request(kind, **kwargs):
+        def request(kind, expect_error=False, **kwargs):
             req = str(uuid.uuid4())
             stream.write((json.dumps({"type": kind, "reqId": req, **kwargs}) + "\n").encode())
             while True:
                 response = json.loads(stream.readline())
                 if response.get("reqId") == req or (kind == "bootstrap" and response["type"] == "bootstrap"):
-                    assert response["type"] != "error", response
+                    assert (response["type"] == "error") == expect_error, response
                     return response
         assert request("probe")["type"] == "pong"
         calendar = request("create_calendar", name="Phone IPC test")["calendar"]
@@ -65,6 +65,12 @@ with tempfile.TemporaryDirectory(prefix="wcal-", dir="/tmp") as temp:
                 "endDate": end, "startTime": "09:00", "endTime": "10:00", "recurrence": {"frequency": frequency, "interval": interval, "count": 30}})["event"]["id"]
         supports_dates = request("bootstrap").get("occurrenceEdits", False)
         if supports_dates:
+            single = request("create_event", event={"calendarId": parity_calendar["id"], "title": "One-off",
+                                                    "startDate": "2026-01-01"})["event"]
+            request("update_event", id=single["id"], singleOnly=True, patch={"recurrence": {"frequency": "weekly", "interval": 1}})
+            request("update_event", id=single["id"], singleOnly=True, patch={"title": "Stale"}, expect_error=True)
+            request("delete_event", id=single["id"], singleOnly=True, expect_error=True)
+            request("delete_event", id=single["id"])
             # Original and effective starts can fall in separate windows, or
             # two distinct dates of the same series can share an effective start.
             monthly = series["monthly"]

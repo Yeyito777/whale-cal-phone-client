@@ -56,7 +56,11 @@ struct EventDetailView: View {
     @State private var choosingScope = false
     @State private var restoring: String?
     @State private var restoreRevision = 0
-    @State private var deleting = false
+    private struct DeleteChoice {
+        let whole: EventEditTarget
+        let date: EventEditTarget?
+    }
+    @State private var deleting: DeleteChoice?
     @State private var busy = false
     @State private var error: String?
     private var current: Occurrence? {
@@ -158,7 +162,11 @@ struct EventDetailView: View {
                             }.frame(minHeight: 44).contentShape(Rectangle())
                         }
                         Spacer()
-                        Button("Delete", role: .destructive) { deleting = true }.foregroundStyle(theme.muted).frame(minHeight: 44)
+                        Button("Delete", role: .destructive) {
+                            guard let series, let current else { return }
+                            deleting = DeleteChoice(whole: EventEditTarget(series: series),
+                                                    date: canChangeDate ? EventEditTarget(occurrence: current) : nil)
+                        }.foregroundStyle(theme.muted).frame(minHeight: 44)
                     }.buttonStyle(.plain).font(.system(size: 14)).disabled(!canAct)
                         .padding(.top, 8).overlay(alignment: .top) { Rectangle().fill(theme.line).frame(height: 1) }
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(20)
@@ -182,16 +190,14 @@ struct EventDetailView: View {
                     Button("Entire series") { editing = EventEditTarget(series: series) }
                 }
             }
-            .confirmationDialog(item.event.recurrence == nil ? "Delete this item?" : "Delete repeating item?", isPresented: $deleting, titleVisibility: .visible) {
-                if let current, canChangeDate {
-                    Button("Delete this date", role: .destructive) {
-                        perform(EventEditTarget(occurrence: current).deleteCommand)
-                    }
+            .confirmationDialog(deleting?.whole.event.recurrence == nil ? "Delete this item?" : "Delete repeating item?",
+                                isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+                                titleVisibility: .visible, presenting: deleting) { choice in
+                if let date = choice.date {
+                    Button("Delete this date", role: .destructive) { perform(date.deleteCommand) }
                 }
-                if let series {
-                    Button(series.recurrence == nil ? "Delete" : "Delete entire series", role: .destructive) {
-                        perform(EventEditTarget(series: series).deleteCommand)
-                    }
+                Button(choice.whole.event.recurrence == nil ? "Delete" : "Delete entire series", role: .destructive) {
+                    perform(choice.whole.deleteCommand)
                 }
             }
             .confirmationDialog("Restore \(restoring ?? "") to the series schedule?",

@@ -51,6 +51,13 @@ enum ModelTests {
         let whole = EventEditTarget(series: event)
         check(whole.event.startDate == "2026-03-01" && whole.event.title == "Lab" && whole.event.location == "Room 1", "series edit starts from original fields")
         check(whole.updateCommand(["title": "Workshop"])["type"] as? String == "update_event" && whole.deleteCommand["type"] as? String == "delete_event", "whole series uses original commands")
+        var oneOff = event
+        oneOff.recurrence = nil
+        oneOff.exceptions = nil
+        let stale = EventEditTarget(series: oneOff)
+        oneOff.recurrence = event.recurrence
+        check(stale.deleteCommand["singleOnly"] as? Bool == true && stale.updateCommand(["title": "Stale"])["singleOnly"] as? Bool == true, "one-off confirmations remain guarded after conversion to a series")
+        check(whole.deleteCommand["singleOnly"] == nil && whole.updateCommand(["title": "New"])["singleOnly"] == nil, "explicit series actions remain available")
         check(EventEditTarget(occurrence: regular).event.startDate == "2026-03-15", "unmodified occurrence editor starts at selected date")
         let cachedItem = try JSONDecoder().decode(Occurrence.self, from: JSONEncoder().encode(moved))
         check(cachedItem.isComplete && cachedItem.scheduledDate == "2026-03-08", "cached occurrence keeps original completion identity")

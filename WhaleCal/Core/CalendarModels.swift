@@ -106,8 +106,18 @@ struct EventEditTarget: Identifiable {
         occurrenceDate = occurrence.scheduledDate
     }
 
+    private func eventCommand(_ type: String) -> [String: Any] {
+        var command: [String: Any] = ["type": type, "id": event.id]
+        if event.recurrence == nil { command["singleOnly"] = true }
+        return command
+    }
+
     func updateCommand(_ draft: [String: Any]) -> [String: Any] {
-        guard let occurrenceDate else { return ["type": "update_event", "id": event.id, "patch": draft] }
+        guard let occurrenceDate else {
+            var command = eventCommand("update_event")
+            command["patch"] = draft
+            return command
+        }
         // Send just the changed fields. Unchanged values keep following later
         // series edits. A changed date pair always describes the full extent.
         let initial = ["kind": event.kind ?? "event", "calendarId": event.calendarId,
@@ -126,7 +136,7 @@ struct EventEditTarget: Identifiable {
     }
 
     var deleteCommand: [String: Any] {
-        guard let occurrenceDate else { return ["type": "delete_event", "id": event.id] }
+        guard let occurrenceDate else { return eventCommand("delete_event") }
         return ["type": "delete_occurrence", "id": event.id, "occurrenceDate": occurrenceDate]
     }
 }
