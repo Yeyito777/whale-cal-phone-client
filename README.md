@@ -14,7 +14,7 @@ A native SwiftUI iPhone client for [Whale Cal](https://github.com/Yeyito777/whal
 - Completed occurrences stay as muted history but release their reservation. Maximal free spans are green, unboxed text—even alongside completed cards. Reopening reserves the time again.
 - Event details link to directly overlapping unfinished reservations and show their exact shared time. All-day items, deadlines and unknown durations do not block availability.
 - Events and deadlines, multiline notes, locations, optional durations and recurring series.
-- Create, edit, delete, and complete/reopen individual recurring occurrences.
+- Edit or delete one date or the entire series. Restore a changed or removed date to the series schedule, and complete or reopen individual dates.
 - Calendar management, colors and persistent calendar groups. Create/rename/delete groups, assign or ungroup calendars; deleting a group preserves its calendars and events.
 - Calendar visibility filters are local to this phone and SSH source, persist across launches and work offline. They do not modify the terminal or other phones. Canonical server visibility flags are not used as phone filters.
 - Locally remembered collapsible groups in the drawer. Collapsing never changes calendar visibility.
@@ -23,7 +23,13 @@ A native SwiftUI iPhone client for [Whale Cal](https://github.com/Yeyito777/whal
 - Automatic SSH connection, reconnect/backoff, heartbeat and live updates from other clients.
 - Protected read-only offline snapshots. Changes are never silently queued or automatically retried.
 
-Dates and times use the daemon's floating local wall-clock semantics, without timezone conversion. Weeks start on Monday. Week view is a week strip and selected-day timeline, not a seven-column hourly grid. Agenda/search cover the displayed range; deadline-checklist search covers its full checklist. Editing or deleting a recurring item affects its whole series; completion affects only the selected occurrence. Snapshot-based local recurrence expansion is parity-tested against the real daemon, including month-end/leap-day clamping and occurrence IDs.
+Dates and times use the daemon's floating local wall-clock semantics, without timezone conversion. Weeks start on Monday. Week view is a week strip and selected-day timeline, not a seven-column hourly grid. Agenda/search cover the displayed range; deadline-checklist search covers its full checklist. Snapshot-based local recurrence expansion is parity-tested against the real daemon, including month-end/leap-day clamping, changed dates and occurrence IDs.
+
+### Repeating items
+
+When the daemon advertises `occurrenceEdits` at bootstrap, Edit and Delete offer a choice between a single date and the entire series. A moved date keeps its original identity and completion state, even if another occurrence starts on the same day. Single-date edits inherit later changes to untouched series fields. **Restore date** on any remaining occurrence lists changes by original date. Restoring returns that date to the current series schedule. If every date was removed, use the daemon’s CLI to restore a date.
+
+Older daemons offer whole-series editing and deletion only. They show the original schedule even for changed or removed dates. Update the daemon and the phone together to see the same dates on both.
 
 ## Requirements
 

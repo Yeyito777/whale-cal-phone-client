@@ -52,11 +52,22 @@ struct EventDetailView: View {
     let original: Occurrence
     var embedded = false
     @Environment(\.dismiss) private var dismiss
-    @State private var editing = false
+    @State private var editing: EventEditTarget?
+    @State private var choosingScope = false
+    @State private var restoring: String?
+    @State private var restoreRevision = 0
     @State private var deleting = false
     @State private var busy = false
     @State private var error: String?
-    private var item: Occurrence { model.occurrences.first { $0.id == original.id } ?? model.deadlines.first { $0.id == original.id } ?? original }
+    private var current: Occurrence? {
+        model.occurrences.first { $0.id == original.id } ?? model.deadlines.first { $0.id == original.id }
+    }
+    private var item: Occurrence { current ?? original }
+    private var series: CalEvent? { model.events.first { $0.id == original.event.id } }
+    private var canAct: Bool {
+        model.connected && model.occurrenceEdits != nil && !busy && current != nil && series != nil
+    }
+    private var canChangeDate: Bool { item.event.recurrence != nil && model.occurrenceEdits == true }
     private var concurrent: [ConcurrentOccurrence] {
         DaySchedule.concurrent(with: item, in: model.occurrences.filter { model.isVisible($0.event.calendarId) })
     }
@@ -68,9 +79,12 @@ struct EventDetailView: View {
         }.tint(theme.accent).preferredColorScheme(.dark)
     }
 
-    private var details: some View {
+    private var detailContent: some View {
         VStack(spacing: 0) {
-            WhalePageHeader(title: "Details", closeLabel: embedded ? "Back" : "Done", onClose: { dismiss() }, actionTitle: "Edit", actionEnabled: model.connected && !busy, onAction: { editing = true })
+            WhalePageHeader(title: "Details", closeLabel: embedded ? "Back" : "Done", onClose: { dismiss() }, actionTitle: "Edit", actionEnabled: canAct, onAction: {
+                if canChangeDate { choosingScope = true }
+                else if let series { editing = EventEditTarget(series: series) }
+            })
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
                     VStack(alignment: .leading, spacing: 12) {
@@ -127,15 +141,7 @@ struct EventDetailView: View {
                             }
                         }
                     }
-                    if let rule = item.event.recurrence {
-                        VStack(alignment: .leading, spacing: 8) {
-                            WhaleSectionLabel(text: "Repeats")
-                            Text(recurrenceDescription(rule)).font(.callout)
-                            if let until = rule.until { Text("Through \(Dates.date(until).formatted(date: .abbreviated, time: .omitted))").font(.caption).foregroundStyle(theme.muted) }
-                            if let count = rule.count { Text("\(count) occurrences").font(.caption).foregroundStyle(theme.muted) }
-                            Text("Completion changes this occurrence. Edits and deletion affect the series.").font(.caption).foregroundStyle(theme.muted)
-                        }
-                    }
+                    if let rule = item.event.recurrence { repeatDetails(rule) }
                     if let error { Text(error).font(.caption).foregroundStyle(theme.warning) }
                     HStack {
                         Button {
@@ -153,21 +159,83 @@ struct EventDetailView: View {
                         }
                         Spacer()
                         Button("Delete", role: .destructive) { deleting = true }.foregroundStyle(theme.muted).frame(minHeight: 44)
-                    }.buttonStyle(.plain).font(.system(size: 14)).disabled(!model.connected || busy)
+                    }.buttonStyle(.plain).font(.system(size: 14)).disabled(!canAct)
                         .padding(.top, 8).overlay(alignment: .top) { Rectangle().fill(theme.line).frame(height: 1) }
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(20)
             }.accessibilityElement(children: .contain).accessibilityIdentifier("Event details \(item.id)")
         }.background(theme.background).toolbar(.hidden, for: .navigationBar)
-            .sheet(isPresented: $editing) { EventEditorView(model: model, date: Dates.date(item.startDate), event: item.event) }
-            .confirmationDialog(item.event.recurrence == nil ? "Delete this item?" : "Delete every occurrence in this series?", isPresented: $deleting, titleVisibility: .visible) {
-                Button("Delete", role: .destructive) {
-                    busy = true
-                    Task {
-                        do { try await model.mutate(["type": "delete_event", "id": item.event.id]); dismiss() }
-                        catch { self.error = error.localizedDescription; busy = false }
+    }
+
+    private var details: some View {
+        detailContent
+            .sheet(item: $editing, onDismiss: { if current == nil { dismiss() } }) { target in
+                EventEditorView(model: model, date: Dates.date(target.event.startDate), target: target)
+            }
+            .onChange(of: current?.id) { _, id in
+                if id == nil && editing == nil && !busy { dismiss() }
+            }
+            .confirmationDialog("Edit repeating item", isPresented: $choosingScope, titleVisibility: .visible) {
+                if let current, canChangeDate {
+                    Button("This date") { editing = EventEditTarget(occurrence: current) }
+                }
+                if let series {
+                    Button("Entire series") { editing = EventEditTarget(series: series) }
+                }
+            }
+            .confirmationDialog(item.event.recurrence == nil ? "Delete this item?" : "Delete repeating item?", isPresented: $deleting, titleVisibility: .visible) {
+                if let current, canChangeDate {
+                    Button("Delete this date", role: .destructive) {
+                        perform(EventEditTarget(occurrence: current).deleteCommand)
+                    }
+                }
+                if let series {
+                    Button(series.recurrence == nil ? "Delete" : "Delete entire series", role: .destructive) {
+                        perform(EventEditTarget(series: series).deleteCommand)
                     }
                 }
             }
+            .confirmationDialog("Restore \(restoring ?? "") to the series schedule?",
+                                isPresented: Binding(get: { restoring != nil }, set: { if !$0 { restoring = nil } }),
+                                titleVisibility: .visible, presenting: restoring) { date in
+                Button("Restore date", role: .destructive) {
+                    perform(["type": "reset_occurrence", "id": original.event.id,
+                             "occurrenceDate": date, "expectedRevision": restoreRevision])
+                }
+            }
+    }
+
+    private func perform(_ command: [String: Any]) {
+        guard canAct else { return }
+        busy = true
+        Task {
+            do { try await model.mutate(command); dismiss() }
+            catch { self.error = error.localizedDescription; busy = false }
+        }
+    }
+
+    private func repeatDetails(_ rule: RecurrenceRule) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            WhaleSectionLabel(text: "Repeats")
+            Text(recurrenceDescription(rule)).font(.callout)
+            if let until = rule.until { Text("Through \(Dates.date(until).formatted(date: .abbreviated, time: .omitted))").font(.caption).foregroundStyle(theme.muted) }
+            if let count = rule.count { Text("\(count) occurrences").font(.caption).foregroundStyle(theme.muted) }
+            if let date = item.occurrenceDate {
+                Text("Original date · \(date)").font(.caption).foregroundStyle(theme.muted)
+            }
+            if model.occurrenceEdits == false {
+                Text("Edits and deletion affect the entire series.").font(.caption).foregroundStyle(theme.muted)
+            }
+            if canChangeDate, let exceptions = series?.exceptions, !exceptions.isEmpty {
+                Menu("Restore date") {
+                    ForEach(exceptions.keys.sorted(), id: \.self) { date in
+                        Button(exceptions[date, default: nil] == nil ? "\(date) · Deleted" : "\(date) · Edited") {
+                            restoreRevision = model.snapshotRevision
+                            restoring = date
+                        }
+                    }
+                }.disabled(!canAct)
+            }
+        }
     }
 
     private func recurrenceDescription(_ rule: RecurrenceRule) -> String {
