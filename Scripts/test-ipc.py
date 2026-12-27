@@ -54,23 +54,52 @@ with tempfile.TemporaryDirectory(prefix="wcal-", dir="/tmp") as temp:
         request("delete_calendar", id=calendar["id"])
         # Validate the phone's local expansion against the daemon's exact dates/IDs.
         parity_calendar = request("create_calendar", name="Recurrence parity")["calendar"]
+        series = {}
         for start, end, frequency, interval in [
             ("2024-01-31", "2024-01-31", "monthly", 1),
             ("2024-02-29", "2024-02-29", "yearly", 1),
             ("2024-03-09", "2024-03-11", "weekly", 2),
             ("2024-10-31", "2024-11-01", "daily", 3),
         ]:
-            request("create_event", event={"calendarId": parity_calendar["id"], "title": frequency, "startDate": start,
-                "endDate": end, "startTime": "09:00", "endTime": "10:00", "recurrence": {"frequency": frequency, "interval": interval, "count": 30}})
+            series[frequency] = request("create_event", event={"calendarId": parity_calendar["id"], "title": frequency, "startDate": start,
+                "endDate": end, "startTime": "09:00", "endTime": "10:00", "recurrence": {"frequency": frequency, "interval": interval, "count": 30}})["event"]["id"]
+        supports_dates = request("bootstrap").get("occurrenceEdits", False)
+        if supports_dates:
+            # Original and effective starts can fall in separate windows, or
+            # two distinct dates of the same series can share an effective start.
+            monthly = series["monthly"]
+            moved = request("update_occurrence", id=monthly, occurrenceDate="2024-02-29",
+                            patch={"startDate": "2024-03-31", "endDate": "2024-03-31", "location": "Studio",
+                                   "title": "Makeup", "startTime": None, "endTime": None})
+            assert moved["type"] == "event_updated"
+            request("complete_event", id=monthly, occurrenceDate="2024-02-29", completed=True)
+            request("update_event", id=monthly, patch={"notes": "Applies to every date"})
+            deleted = request("delete_occurrence", id=monthly, occurrenceDate="2024-04-30")
+            assert deleted["type"] == "event_updated"
+            restored = request("reset_occurrence", id=monthly, occurrenceDate="2024-04-30", expectedRevision=deleted["revision"])
+            assert "2024-04-30" not in restored["event"].get("exceptions", {})
+            request("delete_occurrence", id=monthly, occurrenceDate="2024-04-30")
+            request("update_occurrence", id=series["weekly"], occurrenceDate="2024-03-09", patch={"startDate": "2023-11-04"})
+            request("update_occurrence", id=series["daily"], occurrenceDate="2024-11-03",
+                    patch={"kind": "deadline", "endTime": None, "startTime": None})
+            request("update_occurrence", id=series["yearly"], occurrenceDate="2025-02-28",
+                    patch={"startDate": "2024-03-10", "endDate": "2024-03-11"})
+        else:
+            print("Legacy daemon without occurrenceEdits, testing unmodified series only")
         request("update_calendar", id=parity_calendar["id"], patch={"visible": False})
         database = request("bootstrap")["database"]
         assert any(c["id"] == parity_calendar["id"] and not c["visible"] for c in database["calendars"])
-        cases = [("2024-01-01", "2028-12-31"), ("2024-03-10", "2024-04-30")]
+        cases = [("2024-01-01", "2028-12-31"), ("2024-03-10", "2024-04-30"),
+                 ("2023-11-06", "2023-11-06"), ("2024-03-31", "2024-03-31"), ("2024-02-29", "2024-02-29")]
         for start, end in cases:
             expected = request("list_events", **{"from": start, "to": end, "includeHidden": True})["occurrences"]
             binary = pathlib.Path(__file__).resolve().parents[1] / ".build/recurrence-parity"
             actual = json.loads(subprocess.check_output([str(binary)], input=json.dumps({"events": database["events"], "from": start, "through": end}).encode()))
-            key = lambda x: (x["id"], x["startDate"], x["endDate"], x["occurrenceIndex"])
+            def key(item):
+                fields = ("id", "calendarId", "kind", "title", "location", "notes", "startDate", "endDate",
+                          "startTime", "endTime", "completedDates", "recurrence")
+                return (item["id"], item["startDate"], item["endDate"], item["occurrenceIndex"],
+                        item.get("occurrenceDate"), {field: item["event"].get(field) for field in fields})
             assert sorted(map(key, expected)) == sorted(map(key, actual)), "phone/daemon recurrence mismatch"
         stream.close(); sock.close()
         print("PASS: isolated daemon CRUD, groups, completion, bootstrap including hidden calendars, and Swift/daemon recurrence parity")

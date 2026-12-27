@@ -11,6 +11,8 @@ final class CalendarConnectionModel {
     var calendars: [CalCalendar] = []
     var groups: [CalendarGroup] = []
     var calendarSections: [CalendarSection] { CalendarSection.make(calendars: calendars, groups: groups) }
+    private(set) var events: [CalEvent] = []
+    private(set) var occurrenceEdits: Bool?
     var occurrences: [Occurrence] = []
     var deadlines: [Occurrence] = []
     var deadlinesLoaded = false
@@ -30,6 +32,8 @@ final class CalendarConnectionModel {
     var actionError: String?
     var publicKey = ""
     var revision = 0
+    // Broadcasts can advance revision ahead of the snapshot on screen.
+    private(set) var snapshotRevision = 0
     var lastSync: Date?
     var loading = false
     var loadedFrom = ""
@@ -71,7 +75,11 @@ final class CalendarConnectionModel {
             loadedFrom = cache.from
             loadedTo = cache.to
             lastSync = cache.saved
-            if let events = cache.events { deadlines = DeadlineSchedule.all(events); deadlinesLoaded = true }
+            if let cachedEvents = cache.events {
+                events = cachedEvents
+                deadlines = DeadlineSchedule.all(events)
+                deadlinesLoaded = true
+            }
         }
     }
 
@@ -138,6 +146,7 @@ final class CalendarConnectionModel {
                 }
                 _ = try await request(["type": "probe"])
                 guard generation == token else { return }
+                occurrenceEdits = nil
                 connected = true
                 connectionError = nil
                 status = "Live · \(configuration.host)"
@@ -252,10 +261,13 @@ final class CalendarConnectionModel {
             guard refreshGeneration == token, connected, !Task.isCancelled else { return }
             calendars = database.calendars
             groups = database.groups ?? []
-            occurrences = DeadlineSchedule.expand(database.events, from: from, through: to)
+            occurrenceEdits = response.occurrenceEdits ?? false
+            events = database.events
+            occurrences = DeadlineSchedule.expand(events, from: from, through: to)
             deadlines = DeadlineSchedule.all(database.events)
             deadlinesLoaded = true
             revision = database.revision
+            snapshotRevision = database.revision
             loadedFrom = from
             loadedTo = to
             lastSync = Date()
@@ -273,6 +285,9 @@ final class CalendarConnectionModel {
 
     func mutate(_ command: [String: Any]) async throws {
         guard connected else { throw ConnectionFailure.message("Reconnect before changing the calendar.") }
+        if (command["type"] as? String)?.hasSuffix("_occurrence") == true, occurrenceEdits != true {
+            throw ConnectionFailure.message("This calendar does not support changing a single date.")
+        }
         _ = try await request(command)
         scheduleRefresh()
     }
@@ -286,15 +301,12 @@ final class CalendarConnectionModel {
     }
 
     func setCompleted(_ item: Occurrence, completed: Bool) async throws {
-        var command: [String: Any] = ["type": "complete_event", "id": item.event.id, "completed": completed]
-        if item.event.recurrence != nil { command["occurrenceDate"] = item.startDate }
-        try await mutate(command)
+        try await mutate(item.completionCommand(completed))
     }
 
     func toggleComplete(_ item: Occurrence) async {
-        var command: [String: Any] = ["type": "complete_event", "id": item.event.id, "completed": !item.isComplete]
-        if item.event.recurrence != nil { command["occurrenceDate"] = item.startDate }
-        do { try await mutate(command) } catch { actionError = error.localizedDescription }
+        do { try await setCompleted(item, completed: !item.isComplete) }
+        catch { actionError = error.localizedDescription }
     }
 
     func calendar(_ id: String) -> CalCalendar? { calendars.first { $0.id == id } }

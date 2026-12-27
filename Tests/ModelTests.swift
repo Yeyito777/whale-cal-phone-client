@@ -11,7 +11,78 @@ enum ModelTests {
         let event = CalEvent(kind: kind, id: "e", calendarId: "c", title: "Test", startDate: day, endDate: endDay ?? day, startTime: start, endTime: end)
         return Occurrence(id: UUID().uuidString, event: event, startDate: day, endDate: endDay ?? day, occurrenceIndex: 0)
     }
+    static func testExceptions() throws {
+        let json = #"""
+        {
+          "id":"lab", "calendarId":"course", "title":"Lab", "location":"Room 1", "notes":"Slides",
+          "startDate":"2026-03-01", "endDate":"2026-03-02", "startTime":"23:00", "endTime":"01:00",
+          "recurrence":{"frequency":"weekly","interval":1,"count":5,"until":"2026-03-29"},
+          "completedDates":["2026-03-08"],
+          "exceptions":{
+            "2026-03-01":null,
+            "2026-03-08":{"startDate":"2026-03-15","endDate":"2026-03-16","title":"Moved","location":null},
+            "2026-03-22":{"kind":"deadline","startDate":"2026-02-01","endDate":"2026-02-01","startTime":null,"endTime":null,"calendarId":"other","notes":null},
+            "2026-03-29":{"startDate":"2026-11-01","endDate":"2026-11-02"}
+          }
+        }
+        """#
+        let event = try JSONDecoder().decode(CalEvent.self, from: Data(json.utf8))
+        let march = DeadlineSchedule.expand([event], from: "2026-03-01", through: "2026-03-31")
+        check(march.count == 2, "deleted, moved-out and moved-in occurrences replace original dates")
+        let moved = march.first { $0.id == "lab@2026-03-08" }!
+        let regular = march.first { $0.id == "lab@2026-03-15" }!
+        check(moved.startDate == regular.startDate && moved.endDate == regular.endDate, "two starts on one date keep separate identities")
+        check(moved.isComplete && !regular.isComplete, "completion follows original date")
+        check(moved.event.title == "Moved" && moved.event.location == nil && moved.event.notes == "Slides", "explicit null clears only the specified fields")
+        check(DaySchedule.busyInterval(moved, day: moved.startDate) == nil && DaySchedule.busyInterval(regular, day: regular.startDate) != nil, "only unfinished date reserves time")
+        let reopen = moved.completionCommand(false)
+        check(reopen["type"] as? String == "complete_event" && reopen["occurrenceDate"] as? String == "2026-03-08", "reopen targets original date")
+        let editing = EventEditTarget(occurrence: moved)
+        let change = editing.updateCommand(["title": "Moved", "calendarId": "course", "notes": "",
+                                            "location": "", "startTime": NSNull(), "endTime": NSNull(),
+                                            "startDate": "2026-03-15", "endDate": "2026-03-16", "recurrence": NSNull()])
+        check(change["type"] as? String == "update_occurrence" && change["occurrenceDate"] as? String == "2026-03-08" && change["id"] as? String == "lab", "distinct single-date mutation addresses the original slot")
+        let patch = change["patch"] as! [String: Any]
+        check(patch.count == 3 && patch["startTime"] is NSNull && patch["endTime"] is NSNull && patch["notes"] as? String == "", "date-only update omits recurrence and unchanged fields, sends explicit clears")
+        check(JSONSerialization.isValidJSONObject(change), "single-date update is serializable")
+        let earlier = editing.updateCommand(["startDate": "2026-03-14", "endDate": "2026-03-16"])
+        check(earlier["patch"] as? [String: String] == ["startDate": "2026-03-14", "endDate": "2026-03-16"], "date edit preserves selected end")
+        check(editing.deleteCommand as? [String: String] == ["type": "delete_occurrence", "id": "lab", "occurrenceDate": "2026-03-08"], "single-date deletion cannot remove the series")
+        let whole = EventEditTarget(series: event)
+        check(whole.event.startDate == "2026-03-01" && whole.event.title == "Lab" && whole.event.location == "Room 1", "series edit starts from original fields")
+        check(whole.updateCommand(["title": "Workshop"])["type"] as? String == "update_event" && whole.deleteCommand["type"] as? String == "delete_event", "whole series uses original commands")
+        check(EventEditTarget(occurrence: regular).event.startDate == "2026-03-15", "unmodified occurrence editor starts at selected date")
+        let cachedItem = try JSONDecoder().decode(Occurrence.self, from: JSONEncoder().encode(moved))
+        check(cachedItem.isComplete && cachedItem.scheduledDate == "2026-03-08", "cached occurrence keeps original completion identity")
+        var reopened = event
+        reopened.completedDates = []
+        let overlapping = DeadlineSchedule.expand([reopened], from: "2026-03-16", through: "2026-03-16")
+        check(overlapping.count == 2 && DaySchedule.concurrent(with: overlapping[0], in: overlapping).count == 1, "overlapping same-series dates conflict after reopen")
+        check(DaySchedule.busyInterval(overlapping[0], day: "2026-03-16") == FreeGap(start: 0, end: 60), "overnight move clips its end")
+        let cached = try JSONDecoder().decode(CalEvent.self, from: JSONEncoder().encode(event))
+        check(DeadlineSchedule.expand([cached], from: "2026-03-01", through: "2026-03-09").isEmpty, "cache preserves removal and move")
+        let due = DeadlineSchedule.all([cached], now: Dates.date("2026-01-01"))
+        check(due.count == 1 && due[0].startDate == "2026-02-01" && due[0].event.calendarId == "other", "deadline moved before series start joins checklist on effective calendar")
+        check(due[0].event.startTime == nil && due[0].event.endTime == nil && due[0].event.notes == nil, "cache preserves explicit null values")
+        let late = DeadlineSchedule.expand([cached], from: "2026-11-02", through: "2026-11-02")
+        check(late.count == 1 && late[0].occurrenceIndex == 4, "last scheduled date may move after count and until")
+        var deadline = event
+        deadline.kind = "deadline"
+        deadline.endDate = deadline.startDate
+        deadline.endTime = nil
+        deadline.exceptions = ["2026-03-01": ["kind": "event", "endTime": "23:30"],
+                               "2026-03-08": ["startDate": "2026-01-01", "endDate": "2026-01-01"]]
+        let checklist = DeadlineSchedule.all([deadline], now: Dates.date("2026-01-01"))
+        check(checklist.count == 4 && checklist.allSatisfy { $0.event.isDeadline } && checklist.last?.startDate == "2026-01-01", "converted event leaves checklist and early moved deadline stays")
+        let first = DeadlineSchedule.expand([deadline], from: "2026-03-01", through: "2026-03-01")
+        check(first.count == 1 && first[0].id == "lab" && first[0].event.endTime == "23:30", "modified first occurrence retains bare series ID")
+        let legacy = try JSONDecoder().decode(DaemonMessage.self, from: Data(#"{"type":"bootstrap"}"#.utf8))
+        let modern = try JSONDecoder().decode(DaemonMessage.self, from: Data(#"{"type":"bootstrap","occurrenceEdits":true}"#.utf8))
+        check(legacy.occurrenceEdits == nil && modern.occurrenceEdits == true, "bootstrap distinguishes daemon capabilities")
+    }
+
     static func main() throws {
+        try testExceptions()
         let day = "2026-09-07"
         check(Dates.key(Dates.date(day)) == day, "date roundtrip")
         check(Dates.key(Dates.weekStart(Dates.date("2026-09-13"))) == day, "Monday week")

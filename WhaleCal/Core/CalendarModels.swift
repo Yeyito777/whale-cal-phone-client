@@ -33,6 +33,9 @@ struct RecurrenceRule: Codable, Sendable {
     var count: Int?
 }
 
+// Missing keys inherit the series value. JSON null explicitly clears it.
+typealias OccurrencePatch = [String: String?]
+
 struct CalEvent: Codable, Identifiable, Sendable {
     var kind: String?
     var id: String
@@ -47,6 +50,8 @@ struct CalEvent: Codable, Identifiable, Sendable {
     var recurrence: RecurrenceRule?
     var completed: Bool?
     var completedDates: [String]?
+    // A null patch removes the date. Keys are always original scheduled starts.
+    var exceptions: [String: OccurrencePatch?]?
     var isDeadline: Bool { kind == "deadline" }
     var timeLabel: String {
         if isDeadline { return startTime.map { "Due \($0)" } ?? "Due today" }
@@ -61,10 +66,17 @@ struct Occurrence: Codable, Identifiable, Sendable {
     var startDate: String
     var endDate: String
     var occurrenceIndex: Int
+    var occurrenceDate: String?
+    var scheduledDate: String { occurrenceDate ?? startDate }
     var isComplete: Bool {
         event.recurrence != nil
-            ? (event.completedDates ?? []).contains(startDate)
+            ? (event.completedDates ?? []).contains(scheduledDate)
             : event.completed == true
+    }
+    func completionCommand(_ completed: Bool) -> [String: Any] {
+        var command: [String: Any] = ["type": "complete_event", "id": event.id, "completed": completed]
+        if event.recurrence != nil { command["occurrenceDate"] = scheduledDate }
+        return command
     }
     func isOverdue(at now: Date) -> Bool {
         guard event.isDeadline, !isComplete else { return false }
@@ -72,6 +84,51 @@ struct Occurrence: Codable, Identifiable, Sendable {
         return startDate < Dates.key(now)
     }
     func covers(_ day: String) -> Bool { startDate <= day && endDate >= day }
+}
+
+/// Freeze the selected scope and the values shown when the form opens.
+/// An occurrence's effective fields must never seed a whole-series edit.
+struct EventEditTarget: Identifiable {
+    let event: CalEvent
+    let occurrenceDate: String?
+    var id: String { occurrenceDate ?? event.id }
+
+    init(series: CalEvent) {
+        event = series
+        occurrenceDate = nil
+    }
+
+    init(occurrence: Occurrence) {
+        var effective = occurrence.event
+        effective.startDate = occurrence.startDate
+        effective.endDate = occurrence.endDate
+        event = effective
+        occurrenceDate = occurrence.scheduledDate
+    }
+
+    func updateCommand(_ draft: [String: Any]) -> [String: Any] {
+        guard let occurrenceDate else { return ["type": "update_event", "id": event.id, "patch": draft] }
+        // Send just the changed fields. Unchanged values keep following later
+        // series edits. A changed date pair always describes the full extent.
+        let initial = ["kind": event.kind ?? "event", "calendarId": event.calendarId,
+                       "title": event.title, "startDate": event.startDate, "endDate": event.endDate,
+                       "startTime": event.startTime ?? "", "endTime": event.endTime ?? "",
+                       "location": event.location ?? "", "notes": event.notes ?? ""]
+        var patch = draft.filter { key, value in
+            guard let old = initial[key] else { return false }
+            return (value as? String ?? "") != old
+        }
+        if patch["startDate"] != nil || patch["endDate"] != nil {
+            patch["startDate"] = draft["startDate"] ?? event.startDate
+            patch["endDate"] = draft["endDate"] ?? event.endDate
+        }
+        return ["type": "update_occurrence", "id": event.id, "occurrenceDate": occurrenceDate, "patch": patch]
+    }
+
+    var deleteCommand: [String: Any] {
+        guard let occurrenceDate else { return ["type": "delete_event", "id": event.id] }
+        return ["type": "delete_occurrence", "id": event.id, "occurrenceDate": occurrenceDate]
+    }
 }
 
 struct CalendarDatabase: Codable, Sendable {
@@ -86,6 +143,7 @@ struct DaemonMessage: Decodable, Sendable {
     var reqId: String?
     var message: String?
     var database: CalendarDatabase?
+    var occurrenceEdits: Bool?
     var calendars: [CalCalendar]?
     var calendar: CalCalendar?
     var groups: [CalendarGroup]?
